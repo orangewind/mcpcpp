@@ -1,67 +1,70 @@
-#include "event_system.h"
-#include "io.h"
-
 #include <iostream>
 #include <string>
-#include <chrono>
 #include <thread>
-#include <cerrno>
+#include <chrono>
 
-int main(int argc, char** argv) {
+#include "event_system.h"
+#include "net/tcp_socket.h"
+
+using namespace mcp;
+using namespace mcp::net;
+
+int main(int argc, char* argv[]) {
     std::string host = "127.0.0.1";
-    uint16_t port = 9000;
-    std::string message = "hello from client\n";
+    uint16_t port = 12345;
+    std::string payload = "hello from client\n";
 
-    if (argc >= 2) host = argv[1];
-    if (argc >= 3) port = static_cast<uint16_t>(std::stoi(argv[2]));
-    if (argc >= 4) message = argv[3];
+    if (argc > 1) host = argv[1];
+    if (argc > 2) port = static_cast<uint16_t>(std::stoi(argv[2]));
+    if (argc > 3) payload = argv[3];
 
-    // 1) 初始化事件系统
-    mcp::EventSystem es(/*enableThreadSupport*/true);
+    EventSystem es;
     if (!es.init()) {
-        std::cerr << "EventSystem init failed\n";
+        std::cerr << "[client] EventSystem init failed\n";
         return 1;
     }
-    mcp::io::IoService io(es);
 
-    // 2) 异步连接
-    auto conn = mcp::io::TcpConnection::connect(io, host, port, /*timeoutMs*/3000);
+    TcpSocketOptions opts;
+    opts.tcpNoDelay = true;
+
+    auto conn = TcpSocket::connect(es, host, port, /*connectTimeoutMs=*/3000, opts);
     if (!conn) {
-        std::cerr << "connect start failed (DNS or socket)\n";
+        std::cerr << "[client] connect() returned null\n";
         return 1;
     }
 
-    // 接收数据就打印，然后关闭并退出事件循环
-    conn->onRead([&es](const mcp::io::TcpConnectionPtr& c, mcp::io::Buffer& in){
-        auto data = in.retrieveAllAsString();
-        std::cout << "[client] recv: " << data << std::endl;
+    conn->onError([](const SocketPtr& s, int err, const std::string& msg) {
+        std::cerr << "[client] error fd=" << s->fd()
+                  << " err=" << err << " msg=" << msg << std::endl;
+    });
 
-        // 适当延迟后停止事件循环，确保 close 的回调等已处理
+    conn->onClose([&es](const SocketPtr& s) {
+        std::cout << "[client] connection closed, fd=" << s->fd() << "\n";
+        // 连接关闭后停止事件循环
         es.stop();
+    });
+
+    // 收到服务器回显后打印并关闭连接
+    conn->onRead([&es, conn](const SocketPtr& /*s*/) {
+        Buffer& buf = conn->inputBuffer();
+        if (buf.readableBytes() == 0) return;
+        std::string data = buf.retrieveAllAsString();
+        std::cout << "[client] recv echo: " << data << std::endl;
+
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        c->close();
+        conn->close();
     });
 
-    conn->onWritable([](const mcp::io::TcpConnectionPtr&){
-        // 可写时会被回调（比如之前因为阻塞而排队的数据已经发送完毕）
-        std::cout << "[client] socket writable\n";
-    });
+    // 连接建立后发送数据（如果还在 connecting 内部会排队）
+    if (!conn->send(payload)) {
+        std::cerr << "[client] send failed\n";
+        return 1;
+    }
+    std::cout << "[client] sent: " << payload;
 
-    conn->onClose([](const mcp::io::TcpConnectionPtr&){
-        std::cout << "[client] connection closed\n";
-    });
+    // 使用 EventSystem::start() 启动事件循环
+    es.start(/*run_in_background=*/false);
 
-    conn->onError([&es](const mcp::io::TcpConnectionPtr&, int err, const std::string& msg){
-        // Ignore EBADF which can occur transiently after close() as the event loop unwinds.
-        // if (err == EBADF) return;
-        std::cerr << "[client] error " << err << " " << msg << "\n";
-        es.stop();
-    });
-
-    // 3) 发送一条消息；若当前无法立即发送，会进入发送缓冲，等待可写事件
-    conn->send(message);
-
-    // 4) 进入事件循环（前台运行）
-    es.start(false);
+    std::cout << "[client] event loop exited\n";
     return 0;
 }

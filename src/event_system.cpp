@@ -32,8 +32,10 @@ short toLibeventFlags(EventType events) {
         flags |= EV_SIGNAL;
     }
 
-    // Persist read/write/signal watchers by default so the caller keeps receiving events.
-    if (flags & (EV_READ | EV_WRITE | EV_SIGNAL)) {
+    // Persist by default for I/O and signal watchers (backward compatible),
+    // and also honor explicit PERSIST for any event (notably timers).
+    if ((flags & (EV_READ | EV_WRITE | EV_SIGNAL)) ||
+        (mask & static_cast<EventMask>(EventType::PERSIST))) {
         flags |= EV_PERSIST;
     }
 
@@ -189,6 +191,19 @@ int EventSystem::addEvent(int fd, EventType events, EventCallback callback, void
     const int assignedId = data->id;
     impl_->events.emplace(assignedId, std::move(data));
     return assignedId;
+}
+
+int EventSystem::addTimer(long timeoutMs, EventCallback callback, void* arg, bool repeat) {
+    if (timeoutMs <= 0) {
+        return -1;
+    }
+
+    EventType type = EventType::TIMEOUT;
+    if (repeat) {
+        type = static_cast<EventType>(static_cast<int>(type) | static_cast<int>(EventType::PERSIST));
+    }
+    // For pure timer, fd = -1 per libevent convention.
+    return addEvent(-1, type, std::move(callback), arg, timeoutMs);
 }
 
 bool EventSystem::removeEvent(int eventId) {
