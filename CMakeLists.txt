@@ -1,65 +1,108 @@
-cmake_minimum_required(VERSION 3.5)
-project(mcp_test LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.10)
+project(mcpcpp LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(PkgConfig QUIET)
-set(LIBEVENT_FOUND OFF)
-if(PkgConfig_FOUND)
-  pkg_check_modules(LIBEVENT libevent)
-  if(LIBEVENT_FOUND)
-    message(STATUS "Found libevent via pkg-config: ${LIBEVENT_VERSION}")
-  endif()
+# ----------------------------------------------------------------------------
+# Options
+# ----------------------------------------------------------------------------
+option(BUILD_EXAMPLES "Build example applications" ON)
+option(BUILD_UT "Build unit tests" OFF)
+
+# Set a default build type if none was specified
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  message(STATUS "Setting build type to 'Release' as none was specified.")
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Choose the type of build." FORCE)
 endif()
 
-# Fallback: try to locate event2 header and libevent libraries without pkg-config
-if(NOT LIBEVENT_FOUND)
-  find_path(EVENT_INCLUDE_DIR event2/event.h)
-  # common lib names: event, event_core, event_extra
-  find_library(EVENT_LIB event)
-  if(NOT EVENT_LIB)
-    find_library(EVENT_LIB event_core)
-  endif()
-  if(EVENT_INCLUDE_DIR AND EVENT_LIB)
-    set(LIBEVENT_FOUND ON)
-    set(LIBEVENT_INCLUDE_DIRS ${EVENT_INCLUDE_DIR})
-    set(LIBEVENT_LIBRARIES ${EVENT_LIB})
-    message(STATUS "Found libevent via fallback: include=${EVENT_INCLUDE_DIR} lib=${EVENT_LIB}")
-  else()
-    message(STATUS "libevent not found by pkg-config or fallback search; install libevent dev package to build")
-  endif()
+# ----------------------------------------------------------------------------
+# Find Dependencies (libevent)
+# ----------------------------------------------------------------------------
+# Prefer using CMAKE_PREFIX_PATH set by build.sh
+find_package(libevent CONFIG)
+if (libevent_FOUND)
+    message(STATUS "Found libevent (from CMAKE_PREFIX_PATH): ${libevent_VERSION}")
+    set(LIBEVENT_INCLUDE_DIRS ${libevent_INCLUDE_DIRS})
+    set(LIBEVENT_LIBRARIES libevent::core)
+else()
+    # Fallback to system-wide find
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(LIBEVENT libevent)
+    endif()
+    if(LIBEVENT_FOUND)
+        message(STATUS "Found libevent (from pkg-config): ${LIBEVENT_VERSION}")
+        set(LIBEVENT_LIBRARIES ${LIBEVENT_LIBRARIES})
+    else()
+        message(FATAL_ERROR "libevent not found. Please install it, or use the build.sh script to build it automatically.")
+    endif()
 endif()
 
-include_directories(${CMAKE_SOURCE_DIR}/include)
-if(LIBEVENT_FOUND)
-  include_directories(${LIBEVENT_INCLUDE_DIRS})
-  link_directories(${LIBEVENT_LIBRARY_DIRS})
-endif()
+# ----------------------------------------------------------------------------
+# Project Source & Library
+# ----------------------------------------------------------------------------
+include_directories(include)
 
 add_library(mcp_src
   src/event_system.cpp
   src/io.cpp
 )
+target_include_directories(mcp_src PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_include_directories(mcp_src PRIVATE ${LIBEVENT_INCLUDE_DIRS})
+target_link_libraries(mcp_src PRIVATE ${LIBEVENT_LIBRARIES})
 
-target_include_directories(mcp_src PRIVATE ${CMAKE_SOURCE_DIR}/include ${LIBEVENT_INCLUDE_DIRS})
-target_compile_options(mcp_src PRIVATE -O2)
-
-if(LIBEVENT_FOUND)
-  target_link_libraries(mcp_src PRIVATE ${LIBEVENT_LIBRARIES})
-endif()
-
-# Link evthread/pthreads provider if available (some distros provide separate lib)
+# Link evthread/pthreads provider if available
 find_library(EVENT_PTHREAD_LIB event_pthreads)
 if(EVENT_PTHREAD_LIB)
   message(STATUS "Found event pthread lib: ${EVENT_PTHREAD_LIB}")
   target_link_libraries(mcp_src PRIVATE ${EVENT_PTHREAD_LIB})
 endif()
 
-add_executable(simple_server examples/simple_server.cpp)
-target_link_libraries(simple_server PRIVATE mcp_src ${LIBEVENT_LIBRARIES} pthread)
+# ----------------------------------------------------------------------------
+# Examples
+# ----------------------------------------------------------------------------
+if(BUILD_EXAMPLES)
+    message(STATUS "Building examples")
+    add_executable(simple_server examples/simple_server.cpp)
+    target_link_libraries(simple_server PRIVATE mcp_src pthread)
 
-add_executable(simple_client examples/simple_client.cpp)
-target_link_libraries(simple_client PRIVATE mcp_src ${LIBEVENT_LIBRARIES} pthread)
+    add_executable(simple_client examples/simple_client.cpp)
+    target_link_libraries(simple_client PRIVATE mcp_src pthread)
 
-install(TARGETS simple_server simple_client DESTINATION bin)
+    install(TARGETS simple_server simple_client DESTINATION bin)
+endif()
+
+
+# ----------------------------------------------------------------------------
+# Unit Tests
+# ----------------------------------------------------------------------------
+if(BUILD_UT)
+    # Placeholder for unit tests
+    # enable_testing()
+    # find_package(GTest REQUIRED)
+    # add_executable(run_tests tests/main.cpp)
+    # target_link_libraries(run_tests PRIVATE mcp_src GTest::GTest GTest::Main)
+    # include(GoogleTest)
+    # gtest_discover_tests(run_tests)
+    message(STATUS "Unit test build is enabled. (No tests implemented yet)")
+endif()
+
+# ----------------------------------------------------------------------------
+# Install rules
+# ----------------------------------------------------------------------------
+install(TARGETS mcp_src
+    EXPORT mcpcpp-targets
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+    RUNTIME DESTINATION bin
+)
+install(DIRECTORY include/ DESTINATION include)
+install(EXPORT mcpcpp-targets
+    FILE mcpcpp-targets.cmake
+    NAMESPACE mcpcpp::
+    DESTINATION lib/cmake/mcpcpp
+)
